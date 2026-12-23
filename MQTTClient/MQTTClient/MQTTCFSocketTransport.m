@@ -10,6 +10,12 @@
 
 #import "MQTTLog.h"
 
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <errno.h>
+#include <string.h>
+
 @interface MQTTCFSocketEncoder ()
 @property (strong, nonatomic) dispatch_queue_t queue;
 @end
@@ -186,6 +192,36 @@
     //[self.delegate mqttTransportDidOpen:self];
 }
 - (void)encoderDidOpen:(MQTTCFSocketEncoder *)sender {
+    // 连接就绪后重设 TCP_NODELAY 并读回验证。
+    // 背景: Nagle 开启时 100Hz 空鼠 move 小包被内核扣至 delayed-ACK
+    // (~40-140ms) 突发上线, 是体感卡顿实锤根因（2026-12-23: 多轮日志
+    // 用户态 WriteStats 全干净而 SocketDiag 读回 TCP_NODELAY=0; 鸿蒙端
+    // Paho 默认开 NODELAY 故同网络流畅）。此补丁须确认编入真机:
+    // 生效标志 = SocketDiag 行 mode=setOnOpen 且 TCP_NODELAY=1。
+    // 注意: Pods 补丁, pod install 会覆盖; 增量编译可能不重编, 改后
+    // 须 Clean Build Folder 并核对 framework 内字符串 mode=setOnOpen。
+    CFTypeRef native = CFWriteStreamCopyProperty((__bridge CFWriteStreamRef)sender.stream,
+                                               kCFStreamPropertySocketNativeHandle);
+    int fd = -1;
+    int value = -1;
+    int setResult = -2;
+    int setError = 0;
+    int readResult = -2;
+    int readError = 0;
+    if (native) {
+        if (CFGetTypeID(native) == CFDataGetTypeID() && CFDataGetLength((CFDataRef)native) >= sizeof(fd)) {
+            memcpy(&fd, CFDataGetBytePtr((CFDataRef)native), sizeof(fd));
+            int on = 1;
+            setResult = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+            setError = setResult == 0 ? 0 : errno;
+            socklen_t length = sizeof(value);
+            readResult = getsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &value, &length);
+            readError = readResult == 0 ? 0 : errno;
+        }
+        CFRelease(native);
+    }
+    NSLog(@"[GyroPointing][SocketDiag] library=0.15.4 mode=setOnOpen transport=%p encoder=%p host=%@ port=%u fd=%d setResult=%d setErr=%d readResult=%d readErr=%d TCP_NODELAY=%d",
+          self, sender, self.host, (unsigned int)self.port, fd, setResult, setError, readResult, readError, value);
     self.state = MQTTTransportOpen;
     [self.delegate mqttTransportDidOpen:self];
 }

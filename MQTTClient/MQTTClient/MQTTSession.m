@@ -52,7 +52,9 @@ NSString * const MQTTSessionErrorDomain = @"MQTT";
 
 @end
 
-#define DUPLOOP 1.0
+// 1.0 -> 30.0: checkDup 每秒 tick 占 session 队列 10~28ms, 推迟 qos0 move 写出;
+// 全 qos0 + 内存持久化下 flows 恒空, tick 纯空转, 放大周期无功能损失 (2026-12-23)
+#define DUPLOOP 30.0
 
 @implementation MQTTSession
 @synthesize certificates;
